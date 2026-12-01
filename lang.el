@@ -40,7 +40,8 @@
          ("C-c t c" . tomcat-clear-logs)
          ("C-c m r" . maven-run)
          ("C-c m t" . maven-test)
-         ("C-c m p" . maven-build))
+         ("C-c m p" . maven-build)
+         ("C-c m s" . spotbugs-run))
   :init
   (if (or (eq system-type 'ms-dos) (eq system-type 'windows-nt))
       (setq lsp-java-java-path "C:/Program Files/Eclipse Adoptium/jdk-21.0.9.10-hotspot/bin/java.exe"
@@ -99,7 +100,36 @@ surrounding method.  Otherwise it will run the surrounding test."
         ;; Set the name of the catalina script. If using binary distributions, this should work out of the box.
         tomcat-catalina-name (if (or (eq system-type 'ms-dos) (eq system-type 'windows-nt))
                                  "catalina.bat"
-                               "catalina.sh"))
+                              "catalina.sh"))
+  (defun java-sql-string-region (beg end)
+    "Convert the SQL query between BEG and END into a concatenated Java string.
+Each non-blank line becomes a quoted string literal joined with `+',
+with a trailing space on every line but the last.  Backslashes and
+double quotes are escaped.  The result is re-indented with `indent-region'."
+    (interactive "r")
+    (let* ((lines (seq-remove (lambda (s) (string= s ""))
+                              (mapcar #'string-trim
+                                      (split-string (buffer-substring-no-properties beg end)
+                                                    "\n"))))
+           (last-index (1- (length lines)))
+           (escape (lambda (s)
+                     (replace-regexp-in-string "[\\\"]" "\\\\\\&" s)))
+           (result (mapconcat
+                    #'identity
+                    (seq-map-indexed
+                     (lambda (line i)
+                       (concat (if (= i 0) "" "+ ")
+                               "\"" (funcall escape line)
+                               (if (= i last-index) "" " ")
+                               "\""))
+                     lines)
+                    "\n"))
+           (end-marker (copy-marker end t)))
+      (goto-char beg)
+      (delete-region beg end-marker)
+      (insert result)
+      (indent-region beg end-marker)
+      (set-marker end-marker nil)))
   ;; Tomcat management (recommend running in a dedicated frame)
   (defun tomcat-clear-logs ()
     "Clears the tomcat log."
@@ -152,7 +182,81 @@ surrounding method.  Otherwise it will run the surrounding test."
                      project-folder))
            (mvn-buffer (get-buffer-create (concat "*Maven Build - " folder "*"))))
       (with-current-buffer mvn-buffer (erase-buffer))
-      (async-shell-command (concat "cd " folder " && mvn clean package") mvn-buffer))))
+      (async-shell-command (concat "cd " folder " && mvn clean package") mvn-buffer)))
+  ;; SpotBugs (findsecbugs is picked up automatically from spotbugs' plugin dir)
+  (defvar spotbugs-command (if (or (eq system-type 'ms-dos) (eq system-type 'windows-nt))
+                               "spotbugs"
+                             "spotbugs")
+    "SpotBugs executable.")
+  (defvar spotbugs-source-dirs '("WEB-INF/src" "work")
+    "Source directories, relative to the project root.  Missing ones are skipped.")
+  (defvar spotbugs-classes-dir "WEB-INF/classes"
+    "Compiled classes directory to analyze, relative to the project root.")
+  (defvar spotbugs-lib-dirs '("WEB-INF/lib")
+    "Jar directories for the aux classpath, relative to the project root or absolute.
+The lib directory next to `tomcat-path' is always included when it exists.")
+  (defvar spotbugs-max-heap 16384
+    "Max JVM heap in MB for spotbugs; the 768 default runs out on larger projects.")
+  (defvar spotbugs-extra-args "-maxRank 9"
+    "Extra arguments passed to spotbugs, e.g. \"-low\" or \"-effort:max\".")
+  (with-eval-after-load 'compile
+    ;; Severity from SpotBugs' confidence suffix: (H) error, (M) warning, (L) info
+    (add-to-list 'compilation-error-regexp-alist-alist
+                 '(spotbugs "^\\(\\(?:[A-Za-z]:\\)?[^:\n]+\\.java\\):\\([0-9]+\\):\\([0-9]+\\) .*(\\(?:H\\|\\(M\\)\\|\\(L\\)\\)) *$"
+                            1 (2 . 3) nil (4 . 5)))
+    (define-derived-mode spotbugs-compilation-mode compilation-mode "SpotBugs"
+      "Compilation mode for SpotBugs output; only the spotbugs regexp applies,
+so generic rules (gnu etc.) don't double count findings."
+      (setq-local compilation-error-regexp-alist '(spotbugs)))
+    (define-key spotbugs-compilation-mode-map (kbd "f") #'spotbugs-filter))
+  (defun spotbugs-filter (regexp)
+    "Keep only the SpotBugs output lines matching REGEXP.
+Default keeps high confidence findings.  Examples: \"SEC\" for findsecbugs,
+\" \\\\(NP\\\\|SQL\\\\): \" for bug types.  Use `g' to re-run for the full output."
+    (interactive (list (read-regexp "Keep lines matching" "(H) *$")))
+    (let ((inhibit-read-only t))
+      (save-excursion
+        (goto-char (point-min))
+        (keep-lines regexp))))
+  (defun spotbugs-run (&optional edit)
+    "Run SpotBugs on the current project in a compilation buffer.
+With prefix argument EDIT, edit the command before running."
+    (interactive "P")
+    (require 'compile)
+    (let* ((project (project-current))
+           (root (expand-file-name (if project (project-root project) default-directory)))
+           (classes (expand-file-name spotbugs-classes-dir root))
+           (sources (seq-filter #'file-directory-p
+                                (mapcar (lambda (d) (expand-file-name d root)) spotbugs-source-dirs)))
+           (lib-dirs (seq-filter #'file-directory-p
+                                 (cons (expand-file-name "../lib" tomcat-path)
+                                       (mapcar (lambda (d) (expand-file-name d root)) spotbugs-lib-dirs))))
+           (jars (mapcan (lambda (d) (directory-files d t "\\.jar\\'")) lib-dirs))
+           (aux-file (make-temp-file "spotbugs-aux" nil ".txt"
+                                     (mapconcat #'identity jars "\n")))
+           ;; spotbugs.bat mangles quoted args, so only quote when unavoidable
+           (q (lambda (arg)
+                (cond ((not (memq system-type '(ms-dos windows-nt))) (shell-quote-argument arg))
+                      ((string-match-p " " arg) (concat "\"" arg "\""))
+                      (t arg))))
+           (command (string-join
+                     (append (list spotbugs-command
+                                   "-maxHeap" (number-to-string spotbugs-max-heap)
+                                   "-textui -emacs" spotbugs-extra-args
+                                   "-auxclasspathFromFile" (funcall q aux-file))
+                             ;; One -sourcepath per dir; the bat splits args on ";"
+                             (mapcan (lambda (s) (list "-sourcepath" (funcall q s))) sources)
+                             (list (funcall q classes)))
+                     " "))
+           (default-directory root))
+      (unless (file-directory-p classes)
+        (user-error "No classes directory at %s" classes))
+      (when edit
+        (setq command (read-shell-command "SpotBugs command: " command)))
+      (compilation-start command #'spotbugs-compilation-mode
+                         (lambda (_) (concat "*SpotBugs - " (file-name-nondirectory
+                                                             (directory-file-name root))
+                                             "*"))))))
 
 ;;; LISP
 ;; Emacs Lisp
