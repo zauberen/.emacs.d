@@ -1,6 +1,6 @@
 ;;; org.el --- Org and Denote configuration -*- lexical-binding: t -*-
 ;;; Commentary:
-;;; org-contrib, org, denote, evil-org, calendar, hl-todo, org-journal, org-super-agenda
+;;; org-contrib, org, denote, evil-org, calendar, hl-todo, org-journal, org-super-agenda, muesli, org-sync-mode
 ;;; Code:
 (use-package org-contrib
   :ensure t)
@@ -408,4 +408,17 @@ Argument COUNT number of lines to insert."
   ;; The "m" capture template above keeps working: `muesli-start' adds
   ;; the :ID: muesli needs.  (`muesli-capture' is muesli's own variant.)
   )
+
+;; org-sync-mode: auto-commit (and pull/push) org notes on save, debounced
+;; per git repo.
+(use-package org-sync-mode
+  :ensure (:host github :repo "zauberen/org-sync-mode")
+  :after org
+  :demand t
+  :custom
+  (org-sync-mode-auto-push t)
+  (org-sync-mode-auto-pull t)
+  (org-sync-mode-wait-seconds 60)
+  :config
+  (org-sync-mode 1))
 ;;; org.el ends here
