@@ -100,7 +100,7 @@ surrounding method.  Otherwise it will run the surrounding test."
         ;; Set the name of the catalina script. If using binary distributions, this should work out of the box.
         tomcat-catalina-name (if (or (eq system-type 'ms-dos) (eq system-type 'windows-nt))
                                  "catalina.bat"
-                              "catalina.sh"))
+                               "./catalina.sh"))
   (defun java-sql-string-region (beg end)
     "Convert the SQL query between BEG and END into a concatenated Java string.
 Each non-blank line becomes a quoted string literal joined with `+',
@@ -386,8 +386,9 @@ With prefix argument EDIT, edit the command before running."
 ;; C and C++
 (use-package clang-format
   :ensure t)
-(use-package cmake-mode
-  :ensure t)
+;; This fails to install all of the time and I don't use it enough to fix it right now.
+;; (use-package cmake-mode
+;;   :ensure t)
 
 ;; Python
 (when (memq window-system '(mac ns x))

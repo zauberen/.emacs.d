@@ -399,7 +399,7 @@
 (use-package orderless
   :ensure t
   :init
-  (setq orderless-component-separator #'orderless-escapable-split-on-space
+  (setq orderless-component-separator #'orderless-escapable-split
         ;orderless-style-dispatchers '(+orderless-dispatch)
         completion-category-defaults nil
         ; I had this nil before

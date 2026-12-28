@@ -47,6 +47,9 @@
       create-lockfiles nil
       custom-file null-device)
 
+;; Env files (.env, .env-local, .env.local)
+(add-to-list 'auto-mode-alist '("/\\.env\\(?:[-.]local\\)?\\'" . conf-mode))
+
 ;; Fix blurry PDFs
 (use-package doc-view
   :init
